@@ -1,0 +1,342 @@
+import wx
+import os    
+import numpy as np 
+import PIL.Image
+from PIL import Image, ImageFilter, ImageEnhance, ImageDraw, ImageFont
+
+# 1) Initialize the application and make the main frame and panel
+app = wx.App()
+frame = wx.Frame(None, title="Image Converter", size=(1200, 820))
+panel = wx.Panel(frame)
+original_img = None 
+current_img = None
+active_filters = [] 
+ascii_mode = False
+
+# 2) Define Layout Managers
+main_layout = wx.BoxSizer(wx.HORIZONTAL) 
+left_sizer = wx.BoxSizer(wx.VERTICAL) 
+right_sizer = wx.BoxSizer(wx.VERTICAL) 
+
+# 3) Build the Left Side (Image Area)
+image_panel = wx.Panel(panel)
+image_panel.SetBackgroundColour("dark grey")
+img_panel_sizer = wx.BoxSizer(wx.VERTICAL) # Create a sizer for the image panel to center the image
+image_display_label = wx.StaticText(image_panel, label="[ IMAGE DISPLAY AREA ]")
+img_panel_sizer.Add(image_display_label, 0, wx.ALL | wx.CENTER, 5)
+
+image_box = wx.StaticBitmap(image_panel, -1)
+img_panel_sizer.Add(image_box, 1, wx.CENTER | wx.ALL, 5)
+image_panel.SetSizer(img_panel_sizer)
+left_sizer.Add(image_panel, 1, wx.EXPAND | wx.ALL, 10)
+
+# 4) Build the Upload Button 
+btn_upload = wx.Button(panel, label="UPLOAD IMAGE")
+btn_upload.SetFont(wx.Font(12, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD))
+left_sizer.Add(btn_upload, 0, wx.CENTRE | wx.ALL, 10)
+
+
+# 5) Define a function which opens a file dialog
+def load_image(event):
+    global original_img, current_img, active_filters, ascii_mode
+
+    default_dir = os.path.expanduser("~/Pictures")
+    wildcard = "Images (.png;.jpg;.jpeg)|.png;.jpg;.jpeg"
+
+    dialog = wx.FileDialog(
+        frame, "Choose an image",
+        defaultDir=default_dir,
+        wildcard=wildcard,
+        style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST
+    )
+
+    if dialog.ShowModal() == wx.ID_CANCEL:
+        return
+
+    path = dialog.GetPath()
+    original_img = Image.open(path).convert("RGB")
+    current_img = original_img.copy()
+    active_filters.clear()
+    ascii_mode = False
+
+    # Reset Checkboxes (Iterate through the list created in Step 9)
+    for cb in checkbox_list:
+        cb.SetValue(False)
+
+    # Reset Sliders/Text
+    Rot_slider.SetValue(0)
+    rot_value_display.SetLabel("0")
+    left.SetValue("")
+    upper.SetValue("")
+    right.SetValue("")
+    lower.SetValue("")
+
+    # Call Display function
+    update_display()
+    dialog.Destroy()
+
+def update_display(img=None):
+    
+    if img is None:
+        target_img = current_img
+    else:
+        target_img = img
+
+    if target_img is None:
+        return
+
+    
+    if ascii_mode:
+        final_img = image_to_ascii(target_img)
+    else:
+        final_img = target_img.copy()
+
+    
+    final_img.thumbnail((400, 400), Image.Resampling.LANCZOS)
+
+    wx_img = wx.Bitmap.FromBufferRGBA(
+        final_img.width, final_img.height, final_img.convert("RGBA").tobytes()
+    )
+    image_box.SetBitmap(wx_img)
+    image_panel.Layout() # Ensure image centers correctly
+    panel.Refresh()
+
+btn_upload.Bind(wx.EVT_BUTTON, load_image)
+
+
+# 6) Build the Right Side
+right_panel = wx.Panel(panel)
+right_panel.SetBackgroundColour("light grey")
+label_settings = wx.StaticText(right_panel, label="EDITTING SETTINGS")
+label_settings.SetFont(wx.Font(15, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_ITALIC, wx.FONTWEIGHT_BOLD))
+right_sizer.Add(label_settings, 0, wx.ALL, 15)
+
+
+# 7) Add the Rotation Options and create Rotation slider
+lbl_rotate = wx.StaticText(right_panel, label="Rotation:")
+lbl_rotate.SetFont(wx.Font(12, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD))
+right_sizer.Add(lbl_rotate, 0, wx.LEFT | wx.TOP, 15)
+slider_sizer = wx.BoxSizer(wx.HORIZONTAL)
+Rot_slider = wx.Slider(right_panel, value=0, minValue=0, maxValue=360, style=wx.SL_HORIZONTAL)
+rot_value_display = wx.StaticText(right_panel, label="0", size=(40, -1), style=wx.ALIGN_LEFT)
+cb_applyrot = wx.CheckBox(right_panel, label="Apply Rotation")
+
+def on_rot_slider_change(event):
+    val = Rot_slider.GetValue()
+    rot_value_display.SetLabel(str(val))
+    if cb_applyrot.GetValue():
+        apply_filter()
+
+Rot_slider.Bind(wx.EVT_SCROLL, on_rot_slider_change)
+slider_sizer.Add(Rot_slider, 1, wx.EXPAND | wx.RIGHT, 5) 
+slider_sizer.Add(rot_value_display, 0, wx.ALIGN_CENTER_VERTICAL) 
+right_sizer.Add(slider_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+right_sizer.Add(cb_applyrot, 0, wx.EXPAND | wx.ALL, 5)
+
+
+# 8) Creating Crop input 
+label_crop = wx.StaticText(right_panel, label="Cropping:")
+label_crop.SetFont(wx.Font(12, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD))
+label_left = wx.StaticText(right_panel, label="Left (x1)")
+label_upper = wx.StaticText(right_panel, label="Upper (y1)")
+label_right = wx.StaticText(right_panel, label="Right (x2)")
+label_lower = wx.StaticText(right_panel, label="Lower (y2)")
+
+left = wx.TextCtrl(right_panel)
+upper = wx.TextCtrl(right_panel)
+right = wx.TextCtrl(right_panel)
+lower = wx.TextCtrl(right_panel)
+cb_applycrop = wx.CheckBox(right_panel, label="Apply Crop")
+
+
+def on_crop_change(event):
+    
+    if cb_applycrop.GetValue():
+        apply_filter()
+
+
+left.Bind(wx.EVT_TEXT, on_crop_change)
+upper.Bind(wx.EVT_TEXT, on_crop_change)
+right.Bind(wx.EVT_TEXT, on_crop_change)
+lower.Bind(wx.EVT_TEXT, on_crop_change)
+
+right_sizer.Add(label_crop, 0, wx.LEFT | wx.TOP, 15)
+right_sizer.Add(label_left, 0, wx.LEFT | wx.TOP, 10)
+right_sizer.Add(left, 0, wx.LEFT | wx.TOP, 10)
+right_sizer.Add(label_upper, 0, wx.LEFT, 10)
+right_sizer.Add(upper, 0, wx.LEFT | wx.TOP, 10)
+right_sizer.Add(label_right, 0, wx.LEFT | wx.TOP, 10)
+right_sizer.Add(right, 0, wx.LEFT | wx.TOP, 10)
+right_sizer.Add(label_lower, 0, wx.LEFT | wx.TOP, 10)
+right_sizer.Add(lower, 0, wx.LEFT | wx.TOP | wx.BOTTOM, 10)
+right_sizer.Add(cb_applycrop, 0, wx.EXPAND | wx.ALL, 5)
+
+# 9) Build Conversion CheckBoxes
+label_convert = wx.StaticText(right_panel, label="Conversion Type:")
+label_convert.SetFont(wx.Font(12, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD))
+right_sizer.Add(label_convert, 0, wx.ALL, 10)
+
+cb_onebit = wx.CheckBox(right_panel, label="One bit")
+cb_gray = wx.CheckBox(right_panel, label="Grayscale")
+cb_ASCII = wx.CheckBox(right_panel, label="ASCII Conversion (.txt)")
+cb_Blur = wx.CheckBox(right_panel, label="Blur")
+cb_Sharpen = wx.CheckBox(right_panel, label="Sharpen")
+cb_Edge_Enhance = wx.CheckBox(right_panel, label="Edge Enhance")
+cb_Outline = wx.CheckBox(right_panel, label="Outline")
+cb_IncBright = wx.CheckBox(right_panel, label="Increase Brightness")
+cb_DecBright = wx.CheckBox(right_panel, label="Decrease Brightness")
+
+checkbox_list = [cb_onebit, cb_gray, cb_ASCII,
+    cb_Blur, cb_Sharpen, cb_Edge_Enhance, cb_Outline,
+    cb_IncBright, cb_DecBright, cb_applycrop, cb_applyrot]
+
+right_sizer.Add(cb_onebit, 0, wx.EXPAND | wx.ALL, 5)
+right_sizer.Add(cb_gray, 0, wx.EXPAND | wx.ALL, 5)
+right_sizer.Add(cb_ASCII, 0, wx.EXPAND | wx.ALL, 5)
+right_sizer.Add(cb_Sharpen, 0, wx.EXPAND | wx.ALL, 5)
+right_sizer.Add(cb_Edge_Enhance, 0, wx.EXPAND | wx.ALL, 5)
+right_sizer.Add(cb_Outline, 0, wx.EXPAND | wx.ALL, 5)
+right_sizer.Add(cb_IncBright, 0, wx.EXPAND | wx.ALL, 5)
+right_sizer.Add(cb_DecBright, 0, wx.EXPAND | wx.ALL, 5)
+right_sizer.Add(cb_Blur, 0, wx.EXPAND | wx.ALL, 5)
+
+# 10) Finalize the layouts
+right_panel.SetSizer(right_sizer) 
+main_layout.Add(left_sizer, 3, wx.EXPAND)
+main_layout.Add(right_panel, 1, wx.EXPAND)
+panel.SetSizer(main_layout)
+
+# --- ASCII LOGIC  ---
+ASCII_CHARS = "@%#*+=-:. "
+
+def image_to_ascii(img, cols=100):
+    gray = img.convert("L")
+    W, H = gray.size
+    aspect_ratio = H / W
+    rows = int(cols * aspect_ratio * 0.43)
+
+    gray = gray.resize((cols, rows))
+    rgb = img.resize((cols, rows))
+
+    pixels = np.array(gray)
+    colors = np.array(rgb)
+
+    font = ImageFont.load_default()
+
+    # Pillow >= 10 compatible bbox check
+    bbox = font.getbbox("A")
+    char_w = bbox[2] - bbox[0]
+    char_h = bbox[3] - bbox[1]
+
+    out_img = Image.new(
+        "RGB",
+        (cols * char_w, rows * char_h),
+        "white"
+    )
+    draw = ImageDraw.Draw(out_img)
+
+    for y in range(rows):
+        for x in range(cols):
+            pixel = pixels[y][x]
+            index = int(pixel / 255 * (len(ASCII_CHARS) - 1))
+            ch = ASCII_CHARS[index]
+            color = tuple(colors[y][x])
+            draw.text(
+                (x * char_w, y * char_h),
+                ch,
+                fill=color,
+                font=font
+            )
+    return out_img
+
+# --- FILTER ENGINE  ---
+
+def run_filter(img, name):
+    if name == "Grayscale":
+        return img.convert("L").convert("RGB")
+    if name == "Blur":
+        return img.filter(ImageFilter.BLUR)
+    if name == "Sharpen":
+        return img.filter(ImageFilter.SHARPEN)
+    if name == "Edge Enhance":
+        return img.filter(ImageFilter.EDGE_ENHANCE)
+    if name == "Outline":
+        return img.filter(ImageFilter.CONTOUR)
+    if name == "Increase Brightness":
+        return ImageEnhance.Brightness(img).enhance(1.3)
+    if name == "Decrease Brightness":
+        return ImageEnhance.Brightness(img).enhance(0.7)
+    if name == "One bit":
+        return img.convert("1").convert("RGB") 
+    if name == "Apply Rotation":
+        return img.rotate(Rot_slider.GetValue(), expand=True)
+    if name == "Apply Crop":
+        try:
+            l = int(left.GetValue())
+            u = int(upper.GetValue())
+            r = int(right.GetValue())
+            lo = int(lower.GetValue())
+            return img.crop((l, u, r, lo))
+        except ValueError:
+            return img # Return original if invalid input
+            
+    return img
+    
+def apply_filter():
+    global current_img
+
+    if original_img is None:
+        return
+
+    img = original_img.copy()
+    for f in active_filters:
+        img = run_filter(img, f)
+
+    current_img = img
+    update_display()
+
+def on_filter_check(event):
+    global ascii_mode, active_filters
+    
+    if original_img is None:
+        wx.MessageBox("Load an image first.")
+        event.GetEventObject().SetValue(False)
+        return
+        
+    cb = event.GetEventObject()
+    name = cb.GetLabel()
+
+    # Special handling for ASCII (Toggle Mode, not Filter Stack)
+    if name == "ASCII Conversion (.txt)":
+        ascii_mode = cb.GetValue()
+        update_display()
+        return
+
+    # Standard Filters
+    if cb.GetValue():
+        if name not in active_filters:
+            active_filters.append(name)
+    else:
+        if name in active_filters:
+            active_filters.remove(name)
+
+    apply_filter()
+
+
+# 12) Bind Events
+cb_onebit.Bind(wx.EVT_CHECKBOX, on_filter_check)
+cb_gray.Bind(wx.EVT_CHECKBOX, on_filter_check)
+cb_ASCII.Bind(wx.EVT_CHECKBOX, on_filter_check)
+cb_Blur.Bind(wx.EVT_CHECKBOX, on_filter_check)
+cb_Sharpen.Bind(wx.EVT_CHECKBOX, on_filter_check)
+cb_Edge_Enhance.Bind(wx.EVT_CHECKBOX, on_filter_check)
+cb_Outline.Bind(wx.EVT_CHECKBOX, on_filter_check)
+cb_IncBright.Bind(wx.EVT_CHECKBOX, on_filter_check)
+cb_DecBright.Bind(wx.EVT_CHECKBOX, on_filter_check)
+cb_applycrop.Bind(wx.EVT_CHECKBOX, on_filter_check)
+cb_applyrot.Bind(wx.EVT_CHECKBOX, on_filter_check)
+
+# 13) Start the Program
+frame.Centre()
+frame.Show()
+app.MainLoop()
